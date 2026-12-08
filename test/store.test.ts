@@ -19,7 +19,7 @@ afterEach(() => {
 describe('JsonStore', () => {
   it('starts empty and round-trips the library', async () => {
     const store = new JsonStore(tmp())
-    expect(await store.loadLibrary()).toEqual({ version: 1, positions: [], sequences: [] })
+    expect(await store.loadLibrary()).toEqual({ version: 1, positions: [], sequences: [], zones: [] })
     const lib: Library = {
       version: 1,
       positions: [
@@ -32,10 +32,20 @@ describe('JsonStore', () => {
           updatedAt: 1
         }
       ],
-      sequences: [{ id: 's', name: 'S', repeat: 2, steps: [{ id: 'x', type: 'wait', ms: 100 }], updatedAt: 1 }]
+      sequences: [{ id: 's', name: 'S', repeat: 2, steps: [{ id: 'x', type: 'wait', ms: 100 }], updatedAt: 1 }],
+      zones: [{ id: 'z', name: 'Table', enabled: true, center: [300, 0, -50], size: [800, 800, 100] }]
     }
     await store.saveLibrary(lib)
     expect(await store.loadLibrary()).toEqual(lib)
+  })
+
+  it('loads a library saved before zones existed, dropping malformed zones', async () => {
+    const dir = tmp()
+    writeFileSync(join(dir, 'library.json'), JSON.stringify({ version: 1, positions: [], sequences: [] }))
+    expect((await new JsonStore(dir).loadLibrary()).zones).toEqual([])
+    const ok = { id: 'a', name: 'A', enabled: true, center: [0, 0, 0], size: [1, 2, 3] }
+    writeFileSync(join(dir, 'library.json'), JSON.stringify({ zones: [ok, { id: 'b', size: [0, 1, 1] }] }))
+    expect((await new JsonStore(dir).loadLibrary()).zones).toEqual([ok])
   })
 
   it('survives a corrupt file', async () => {
@@ -89,14 +99,33 @@ describe('library import', () => {
         }
       ]
     })
-    expect(r).toEqual({ positions: 1, sequences: 1 })
+    expect(r).toEqual({ positions: 1, sequences: 1, zones: 0 })
     expect(lib.positions).toHaveLength(2)
     const theirs = lib.positions.find((p) => p.name === 'Theirs')!
     expect(theirs.id).not.toBe('p1')
     const step = lib.sequences[0].steps[0]
     expect(step.type === 'move' && step.positionId).toBe(theirs.id)
     expect(importData({ hello: 1 })).toBe('Not a Movens Link file')
-    expect(importData({ kind: 'moveo-link', positions: [], sequences: [] })).toEqual({ positions: 0, sequences: 0 })
+    expect(importData({ kind: 'moveo-link', positions: [], sequences: [] })).toEqual({
+      positions: 0,
+      sequences: 0,
+      zones: 0
+    })
+  })
+
+  it('imports zones with fresh ids where they clash', async () => {
+    const { lib, importData } = await import('../src/renderer/lib/library')
+    lib.zones.length = 0
+    const zone = { id: 'z1', name: 'Wall', enabled: true, center: [0, 300, 200], size: [600, 20, 400] }
+    expect(importData({ kind: 'movens-link', zones: [zone, { id: 'bad' }] })).toEqual({
+      positions: 0,
+      sequences: 0,
+      zones: 1
+    })
+    importData({ kind: 'movens-link', zones: [zone] })
+    expect(lib.zones).toHaveLength(2)
+    expect(lib.zones[1].id).not.toBe('z1')
+    expect(lib.zones[1].center).toEqual([0, 300, 200])
   })
 
   it('keeps position names unique', async () => {

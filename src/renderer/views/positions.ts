@@ -242,7 +242,7 @@ function render() {
   const seed = statusDegrees()
   el.innerHTML = lib.positions
     .map((p) => {
-      const issues = positionIssues(p, state.calib, seed)
+      const issues = positionIssues(p, state.calib, seed, lib.zones)
       const used = sequencesUsing(p.id).length
       return `
     <div class="prow${p.id === selected ? ' sel' : ''}" data-id="${p.id}">
@@ -297,7 +297,7 @@ function updatePreview() {
 }
 
 async function goTo(p: Position) {
-  const issues = positionIssues(p, state.calib, statusDegrees())
+  const issues = positionIssues(p, state.calib, statusDegrees(), lib.zones)
   if (issues.length) return showToast(`${p.name}: ${issues[0]}`, 'err')
   if (goRunner.busy) await goRunner.stop()
   showToast(`Moving to ${p.name} at ${segSpeed.value}%`)
@@ -376,7 +376,7 @@ async function doImport() {
   const r = await importLibrary(data)
   if (r == null) return
   if (typeof r === 'string') return showToast(r, 'err')
-  showToast(`Imported ${r.positions} position(s), ${r.sequences} sequence(s)`)
+  showToast(`Imported ${r.positions} position(s), ${r.sequences} sequence(s)` + (r.zones ? `, ${r.zones} zone(s)` : ''))
 }
 
 // ── Editor ───────────────────────────────────────────────────────────────────
@@ -460,7 +460,7 @@ function readForm() {
 
 function renderDraftInfo() {
   if (!draft) return
-  const issues = positionIssues(draft, state.calib, statusDegrees())
+  const issues = positionIssues(draft, state.calib, statusDegrees(), lib.zones)
   const res = $('pe-issues')
   res.textContent = issues.length ? '✕ ' + issues.join(' · ') : ''
   res.className = 'result' + (issues.length ? ' err' : '')

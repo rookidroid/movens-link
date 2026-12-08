@@ -49,6 +49,8 @@ type Events = {
   calib: Calib
   estop: void
   library: void
+  zone: string | null // keep-out zone picked in the 3D view or the zones panel
+  zoneEdit: string // a zone is being dragged in the 3D view (lib already updated, not saved yet)
   preview: 'position' | 'step' // which panel's pick the ghost now shows
   host: string
   mode: Mode
@@ -173,8 +175,20 @@ async function switchMode(m: Mode) {
 }
 
 // ── API ──────────────────────────────────────────────────────────────────────
+// Checks every move request before it leaves (keep-out zones, lib/safety.ts):
+// returns why the move is refused, or null to let it through
+type MoveGuard = (path: string, body: unknown) => string | null
+let moveGuard: MoveGuard | null = null
+export function setMoveGuard(fn: MoveGuard) {
+  moveGuard = fn
+}
+
 /** Raw request to the simulation or the robot, no toast. */
 export async function request<T = any>(path: string, body?: unknown): Promise<ApiResult<T>> {
+  if (body !== undefined && moveGuard && (path === '/movejoints' || path === '/movepose')) {
+    const blocked = moveGuard(path, body)
+    if (blocked) return { ok: false, status: 409, error: blocked }
+  }
   if (state.mode === 'sim') {
     const r = sim.handle(path, body === undefined ? undefined : structuredClone(body))
     await Promise.resolve()

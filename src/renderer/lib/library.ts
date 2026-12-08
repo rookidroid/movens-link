@@ -1,7 +1,7 @@
 // In-memory library of positions and sequences, saved to disk through the
 // main process (debounced) after every change.
 
-import { emptyLibrary, uid, type Library, type Position, type Sequence } from '@shared/types'
+import { emptyLibrary, isZone, uid, type Library, type Position, type Sequence, type Zone } from '@shared/types'
 import { emit } from './core'
 import { confirmDialog, promptText } from './dialog'
 
@@ -10,6 +10,7 @@ let saveTimer: ReturnType<typeof setTimeout> | undefined
 
 export async function loadLibrary() {
   Object.assign(lib, await window.movens.library.load())
+  lib.zones = Array.isArray(lib.zones) ? lib.zones.filter(isZone) : []
   emit('library', undefined)
 }
 
@@ -22,6 +23,42 @@ export function changed() {
 
 export const findPosition = (id: string) => lib.positions.find((p) => p.id === id)
 export const findSequence = (id: string) => lib.sequences.find((s) => s.id === id)
+export const findZone = (id: string) => lib.zones.find((z) => z.id === id)
+
+// ── Keep-out zones ───────────────────────────────────────────────────────────
+
+/** Add a zone (a 200 mm cube in front of the arm unless given) and return it */
+export function addZone(z: Partial<Zone> = {}): Zone {
+  const zone: Zone = {
+    id: uid(),
+    name:
+      z.name ||
+      nextName(
+        'Zone ',
+        lib.zones.map((x) => x.name)
+      ),
+    enabled: z.enabled ?? true,
+    center: z.center || [350, 0, 100],
+    size: z.size || [200, 200, 200]
+  }
+  lib.zones.push(zone)
+  changed()
+  return zone
+}
+
+export function updateZone(id: string, patch: Partial<Omit<Zone, 'id'>>) {
+  const z = findZone(id)
+  if (!z) return
+  Object.assign(z, patch)
+  changed()
+}
+
+export function removeZone(id: string) {
+  const i = lib.zones.findIndex((z) => z.id === id)
+  if (i < 0) return
+  lib.zones.splice(i, 1)
+  changed()
+}
 
 /** Next free default name: P1, P2, ... */
 export function nextName(prefix: string, names: string[]): string {
@@ -97,12 +134,13 @@ export const sequencesUsing = (posId: string) =>
   lib.sequences.filter((s) => s.steps.some((st) => st.type === 'move' && st.positionId === posId))
 
 // ── Import / export ──────────────────────────────────────────────────────────
-// File format: {kind:'movens-link', positions, sequences}. A single exported
+// File format: {kind:'movens-link', positions, sequences, zones}. A single exported
 // sequence carries the positions it uses. Files exported before the rename
 // say 'moveo-link'.
 
 export function exportData(seq?: Sequence) {
-  if (!seq) return { kind: 'movens-link', version: 1, positions: lib.positions, sequences: lib.sequences }
+  if (!seq)
+    return { kind: 'movens-link', version: 1, positions: lib.positions, sequences: lib.sequences, zones: lib.zones }
   const ids = new Set(seq.steps.flatMap((s) => (s.type === 'move' ? [s.positionId] : [])))
   return { kind: 'movens-link', version: 1, positions: lib.positions.filter((p) => ids.has(p.id)), sequences: [seq] }
 }
@@ -121,7 +159,7 @@ function nameClashes(data: any): string[] {
 /** Import a library file; positions whose names are taken either replace
  *  those (when the user agrees) or get a free name. Returns counts or an
  *  error, or null when cancelled. */
-export async function importLibrary(data: any): Promise<{ positions: number; sequences: number } | string | null> {
+export async function importLibrary(data: any): Promise<ImportCounts | string | null> {
   const bad = checkFile(data)
   if (bad) return bad
   const clash = nameClashes(data)
@@ -150,7 +188,13 @@ const checkFile = (data: any): string | null =>
 /** Merge imported data; clashing ids get new ones, and positions with a name
  *  already taken replace that position or get a free name. Returns counts or
  *  an error. */
-export function importData(data: any, replaceNames = false): { positions: number; sequences: number } | string {
+export interface ImportCounts {
+  positions: number
+  sequences: number
+  zones: number
+}
+
+export function importData(data: any, replaceNames = false): ImportCounts | string {
   const bad = checkFile(data)
   if (bad) return bad
   const positions: Position[] = (data.positions || []).filter(isPosition)
@@ -176,6 +220,13 @@ export function importData(data: any, replaceNames = false): { positions: number
     }
     lib.sequences.push(copy)
   }
+  const zones: Zone[] = (Array.isArray(data.zones) ? data.zones : []).filter(isZone)
+  const zoneIds = new Set(lib.zones.map((z) => z.id))
+  for (const z of zones) {
+    const copy = structuredClone(z)
+    if (zoneIds.has(copy.id)) copy.id = uid()
+    lib.zones.push(copy)
+  }
   changed()
-  return { positions: positions.length, sequences: sequences.length }
+  return { positions: positions.length, sequences: sequences.length, zones: zones.length }
 }

@@ -15,6 +15,7 @@
 import * as THREE from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { TransformControls } from 'three/addons/controls/TransformControls.js'
+import { poseCollisions, type Hit } from '@shared/collision'
 import { approachYaw, jointFrames, nearestReachable, type NearestResult, type Vec3 } from '@shared/kinematics'
 import { uid, type Pose, type Position } from '@shared/types'
 import { ArmModel, v3 } from './armModel'
@@ -22,6 +23,7 @@ import {
   allCalibrated,
   api,
   cal,
+  emit,
   fmt,
   JOINT_NAMES,
   jointLimits,
@@ -36,7 +38,9 @@ import {
   statusDegrees
 } from './core'
 import { makeFloor } from './floor'
-import { askPositionName, changed, lib, nextName, putPosition } from './library'
+import { askPositionName, changed, findZone, lib, nextName, putPosition } from './library'
+import { zoneHitMessage } from './motion'
+import { moveHit } from './safety'
 
 const Y_AXIS = new THREE.Vector3(0, 1, 0)
 const Z_AXIS = new THREE.Vector3(0, 0, 1)
@@ -59,6 +63,10 @@ const TOOL_FIELDS = [
 ]
 
 type Mode = 'view' | 'tool' | 'joint'
+
+// A keep-out zone is a unit box scaled to its size
+const ZONE_BOX = new THREE.BoxGeometry(1, 1, 1)
+const ZONE_EDGES = new THREE.EdgesGeometry(ZONE_BOX)
 
 export class ArmView {
   readonly root = document.createElement('div')
@@ -114,6 +122,13 @@ export class ArmView {
     prev: number
     acc: number
   } | null = null
+  // Keep-out zones
+  private zoneGroup = new THREE.Group()
+  private zoneGizmo: TransformControls
+  private zoneSel: string | null = null
+  private zoneHit: string | null = null // the zone the previewed move would enter
+  private zoneMsg = '' // why the previewed move is blocked
+
   private liveBusy = false
   private livePending = false
   private liveTimer = 0
@@ -244,6 +259,18 @@ export class ArmView {
     this.gizmo.addEventListener('objectChange', () => this.onHandleMoved())
     this.scene.add(this.gizmo.getHelper())
 
+    // A picked keep-out zone moves and resizes with its own gizmo
+    this.zoneGizmo = new TransformControls(this.camera, this.renderer.domElement)
+    this.zoneGizmo.setSpace('world')
+    this.zoneGizmo.setSize(0.8)
+    this.zoneGizmo.addEventListener('change', () => this.invalidate())
+    this.zoneGizmo.addEventListener('dragging-changed', (e) => {
+      this.orbit.enabled = !e.value
+      if (!e.value) changed() // saved once the drag ends; redraws the zones
+    })
+    this.zoneGizmo.addEventListener('objectChange', () => this.onZoneMoved())
+    this.scene.add(this.zoneGroup, this.zoneGizmo.getHelper())
+
     this.ring = new THREE.Mesh(
       new THREE.TorusGeometry(1, 0.02, 10, 96),
       new THREE.MeshBasicMaterial({ color: 0xffaa00, depthTest: false, transparent: true, opacity: 0.95 })
@@ -267,7 +294,7 @@ export class ArmView {
     el.addEventListener('pointerdown', (e) => this.onPointerDown(e), { capture: true })
     // After the gizmo has seen the press: one on its handles is its own
     el.addEventListener('pointerdown', () => {
-      if (this.gizmo.axis) this.press = null
+      if (this.gizmo.axis || this.zoneGizmo.axis) this.press = null
     })
     el.addEventListener('pointermove', (e) => this.onPointerMove(e))
     el.addEventListener('pointerup', (e) => this.onPointerUp(e))
@@ -281,6 +308,7 @@ export class ArmView {
       this.setLive(statusDegrees(), this.servo)
     })
     on('estop', () => this.cancelLive())
+    on('library', () => this.drawZones())
     on('mode', () => {
       // a different arm: drop mouse control, ghost and trail
       this.setMode('view')
@@ -379,6 +407,102 @@ export class ArmView {
     this.invalidate()
   }
 
+  // ── Keep-out zones ─────────────────────────────────────────────────────────
+  /** Redraw the zones from the library; the picked one keeps its gizmo */
+  private drawZones() {
+    this.zoneGizmo.detach()
+    for (const o of this.zoneGroup.children as THREE.Mesh[]) {
+      ;(o.material as THREE.Material).dispose()
+      for (const c of o.children as THREE.LineSegments[]) (c.material as THREE.Material).dispose()
+    }
+    this.zoneGroup.clear()
+    if (!findZone(this.zoneSel ?? '')) this.zoneSel = null
+    for (const z of lib.zones) {
+      const mesh = new THREE.Mesh(
+        ZONE_BOX,
+        new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide })
+      )
+      mesh.userData.zoneId = z.id
+      mesh.position.fromArray(z.center)
+      mesh.scale.fromArray(z.size)
+      mesh.renderOrder = 1
+      mesh.add(new THREE.LineSegments(ZONE_EDGES, new THREE.LineBasicMaterial({ transparent: true })))
+      this.zoneGroup.add(mesh)
+      if (z.id === this.zoneSel) this.zoneGizmo.attach(mesh)
+    }
+    this.updateGhost() // checks the zones, and styles them
+    this.updateResult()
+    this.restyleZones()
+  }
+
+  /** Zones in red, brighter when picked or in the way; disabled ones faint grey */
+  private restyleZones() {
+    const danger = this.css('--danger'),
+      off = this.css('--ink-3')
+    for (const mesh of this.zoneGroup.children as THREE.Mesh[]) {
+      const z = findZone(mesh.userData.zoneId)
+      if (!z) continue
+      const hot = z.id === this.zoneSel || z.id === this.zoneHit
+      const fill = mesh.material as THREE.MeshBasicMaterial
+      const edge = (mesh.children[0] as THREE.LineSegments).material as THREE.LineBasicMaterial
+      fill.color.set(z.enabled ? danger : off)
+      fill.opacity = !z.enabled ? 0.04 : hot ? 0.26 : 0.13
+      edge.color.set(z.enabled ? danger : off)
+      edge.opacity = hot ? 1 : z.enabled ? 0.6 : 0.35
+    }
+    this.invalidate()
+  }
+
+  /** Pick a zone to move and resize (null: none). Lets go of the arm. */
+  selectZone(id: string | null) {
+    if (id === this.zoneSel) return
+    if (id && this.mode !== 'view') this.setMode('view')
+    this.zoneSel = id
+    this.drawZones()
+  }
+
+  /** What dragging the picked zone's gizmo does */
+  setZoneTool(mode: 'translate' | 'scale') {
+    this.zoneGizmo.setMode(mode)
+  }
+
+  private zoneAt(ray: THREE.Raycaster): string | null {
+    return ray.intersectObjects(this.zoneGroup.children, false)[0]?.object.userData.zoneId ?? null
+  }
+
+  /** The gizmo moved or resized the picked zone: whole millimetres, at least 5 mm a side */
+  private onZoneMoved() {
+    const mesh = this.zoneGizmo.object
+    const z = mesh && findZone(mesh.userData.zoneId)
+    if (!mesh || !z) return
+    mesh.position.round()
+    mesh.scale.set(...(mesh.scale.toArray().map((v) => Math.max(5, Math.round(Math.abs(v)))) as Vec3))
+    z.center = mesh.position.toArray() as Vec3
+    z.size = mesh.scale.toArray() as Vec3
+    this.updateGhost()
+    this.updateResult()
+    emit('zoneEdit', z.id)
+  }
+
+  /** Does the previewed move (or the previewed pose) enter a zone? */
+  private checkZones() {
+    this.zoneHit = null
+    this.zoneMsg = ''
+    if (!lib.zones.some((z) => z.enabled)) return
+    let hit: Hit | null = null
+    if (this.mode !== 'view') {
+      const cmd = this.command()
+      const ph = cmd && moveHit(cmd.path, cmd.body)
+      if (ph) {
+        hit = ph
+        this.zoneMsg = zoneHitMessage(ph, lib.zones, ph.t < 1)
+      }
+    }
+    const deg = this.mode === 'view' ? this.previewDeg : null
+    if (!hit && deg) hit = poseCollisions(deg, lib.zones)[0] ?? null
+    this.zoneHit = hit?.zoneId ?? null
+  }
+
   private updateGhost() {
     let deg: number[] | null
     let bad = false
@@ -390,6 +514,10 @@ export class ArmView {
     } else {
       deg = this.previewDeg
     }
+    const hitBefore = this.zoneHit
+    this.checkZones()
+    if (this.zoneHit !== hitBefore) this.restyleZones()
+    if (this.zoneHit) bad = true
     const edge = this.mode === 'tool' && this.clamped // held at the edge of reach
     this.ghost.group.visible = !!deg
     if (deg) {
@@ -480,6 +608,7 @@ export class ArmView {
     }
     ;(this.trail.material as THREE.LineBasicMaterial).color.set(this.css('--warn'))
     this.buildRingMarks()
+    this.restyleZones()
     this.updateGhost()
   }
 
@@ -824,7 +953,14 @@ export class ArmView {
   /** A click picks what the mouse then drags: the gripper for the tool, a link
    *  for its joint; a click on nothing lets go, back to orbiting */
   private pick(e: PointerEvent) {
-    const joint: number | undefined = this.partAt(this.rayAt(e))?.userData.joint
+    const ray = this.rayAt(e)
+    const joint: number | undefined = this.partAt(ray)?.userData.joint
+    // The arm comes first; a click on a zone picks it, anywhere else lets go of it
+    const zone = joint ? null : this.zoneAt(ray)
+    if (zone !== this.zoneSel) {
+      this.selectZone(zone)
+      emit('zone', zone)
+    }
     if (!joint) this.letGo()
     else {
       const mode: Mode = joint === GRIPPER ? 'tool' : 'joint'
@@ -894,7 +1030,9 @@ export class ArmView {
   private hover(e: PointerEvent) {
     const ray = this.rayAt(e)
     this.setRingHot(this.ring.visible && !this.gizmo.dragging && ray.intersectObject(this.ringPick, false).length > 0)
-    if (!this.ringHot) this.renderer.domElement.style.cursor = !this.gizmo.axis && this.partAt(ray) ? 'pointer' : ''
+    if (!this.ringHot)
+      this.renderer.domElement.style.cursor =
+        !this.gizmo.axis && !this.zoneGizmo.axis && (this.partAt(ray) || this.zoneAt(ray)) ? 'pointer' : ''
   }
 
   private setRingHot(hot: boolean) {
@@ -1091,9 +1229,13 @@ export class ArmView {
         ? `J${this.jointSel} ${JOINT_NAMES[this.jointSel - 1]} picked: drag its ring, or set its angle here`
         : 'Click a link of the arm to pick its joint'
     }
+    if (this.zoneMsg && this.mode !== 'view') {
+      err = true
+      text = '✕ ' + this.zoneMsg
+    }
     res.textContent = text
     res.className = 'result' + (err ? ' err' : edge ? ' warn' : '')
-    go.disabled = !this.command()
+    go.disabled = !this.command() || !!this.zoneMsg
   }
 
   private async moveToGhost() {
@@ -1122,7 +1264,8 @@ export class ArmView {
     if (!this.livePending || this.liveBusy) return
     this.livePending = false
     const cmd = this.command()
-    if (!cmd) return
+    // A target in a keep-out zone is not followed; the panel says why
+    if (!cmd || this.zoneMsg) return
     this.liveBusy = true
     this.lastSent = Date.now()
     const r = await request(cmd.path, cmd.body)

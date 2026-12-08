@@ -46,7 +46,9 @@ export function initSequences() {
     const r = await importLibrary(data)
     if (r == null) return
     if (typeof r === 'string') return showToast(r, 'err')
-    showToast(`Imported ${r.sequences} sequence(s), ${r.positions} position(s)`)
+    showToast(
+      `Imported ${r.sequences} sequence(s), ${r.positions} position(s)` + (r.zones ? `, ${r.zones} zone(s)` : '')
+    )
   })
   $('seq-pick').addEventListener('change', () => {
     currentId = $<HTMLSelectElement>('seq-pick').value
@@ -380,7 +382,7 @@ function validate(s: Sequence): string[] {
     if (st.type !== 'move') return
     const p = findPosition(st.positionId)
     if (!p) return out.push(`step ${i + 1}: position is missing`)
-    for (const issue of positionIssues(p, state.calib, seed)) out.push(`step ${i + 1} (${p.name}): ${issue}`)
+    for (const issue of positionIssues(p, state.calib, seed, lib.zones)) out.push(`step ${i + 1} (${p.name}): ${issue}`)
     seed = positionDegrees(p, state.calib, seed) ?? seed
   })
   return out

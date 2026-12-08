@@ -62,10 +62,21 @@ export interface Sequence {
   updatedAt: number
 }
 
+/** Keep-out zone: an axis-aligned box (mm, robot base frame, +Z up) that no
+ *  part of the arm may enter */
+export interface Zone {
+  id: string
+  name: string
+  enabled: boolean
+  center: [number, number, number]
+  size: [number, number, number]
+}
+
 export interface Library {
   version: 1
   positions: Position[]
   sequences: Sequence[]
+  zones: Zone[]
 }
 
 export interface Settings {
@@ -80,7 +91,19 @@ export interface ApiResult<T = any> {
   error?: string
 }
 
-export const emptyLibrary = (): Library => ({ version: 1, positions: [], sequences: [] })
+export const emptyLibrary = (): Library => ({ version: 1, positions: [], sequences: [], zones: [] })
+
+const isVec3 = (v: any): v is [number, number, number] =>
+  Array.isArray(v) && v.length === 3 && v.every((n) => typeof n === 'number' && Number.isFinite(n))
+
+export const isZone = (z: any): z is Zone =>
+  !!z &&
+  typeof z.id === 'string' &&
+  typeof z.name === 'string' &&
+  typeof z.enabled === 'boolean' &&
+  isVec3(z.center) &&
+  isVec3(z.size) &&
+  z.size.every((n: number) => n > 0)
 
 export const uid = (): string => Date.now().toString(36) + Math.random().toString(36).slice(2, 8)
 

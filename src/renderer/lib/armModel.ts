@@ -5,21 +5,28 @@ import * as THREE from 'three'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import { jointFrames, KIN, type Vec3 } from '@shared/kinematics'
 import { SERVO_MAX, SERVO_MIN } from '@shared/types'
+import {
+  BASE_H,
+  BASE_R,
+  CAP,
+  COLUMN_R,
+  DECK_H,
+  FINGER,
+  FINGER_OPEN_MAX,
+  GRIPPER_LEN,
+  HOUSING,
+  LINK_R,
+  PALM,
+  ROLL_FROM,
+  ROLL_TO
+} from '@shared/armGeometry'
 
 export const v3 = (a: Vec3) => new THREE.Vector3(a[0], a[1], a[2])
 const Y_AXIS = new THREE.Vector3(0, 1, 0)
 
-// Dimensions, mm
-const GRIPPER_LEN = 80 // palm -> fingertips
-const BASE_H = 42,
-  DECK_H = 68 // top of the fixed base, top of the turntable
+// Dimensions, mm (the ones the collision model needs live in @shared/armGeometry)
 const TURN_R = 70 // turntable radius
-const CAP = 5 // thickness of a joint's end caps
-const ROLL_FROM = 78,
-  ROLL_TO = 16 // the roll housing, before the wrist
 const MARKER = [16, 10, 14] // J1 heading mark on the turntable
-const PALM = [100, 22, 32] // across the jaws, along the tool, thick
-const FINGER = [8, GRIPPER_LEN - PALM[1] / 2, 20]
 
 // A part turned about +Y, running from y = 0 to y = len; place() poses it between two points
 interface Shape {
@@ -46,32 +53,32 @@ const rod = (r0: number, r1: number, len: number, c = 3) =>
 
 const SHAPES: Record<string, Shape> = {
   base: turned(BASE_H, [
-    [94, 0],
-    [98, 4],
-    [98, 9],
+    [BASE_R - 4, 0],
+    [BASE_R, 4],
+    [BASE_R, 9],
     [84, 13],
     [84, BASE_H - 4],
     [80, BASE_H]
   ]),
   turntable: rod(TURN_R, TURN_R, DECK_H - BASE_H),
   column: turned(KIN.D1 - DECK_H, [
-    [50, 0],
-    [54, 4],
-    [54, 14],
+    [COLUMN_R - 4, 0],
+    [COLUMN_R, 4],
+    [COLUMN_R, 14],
     [40, 72],
     [40, KIN.D1 - DECK_H]
   ]),
-  shoulder: rod(48, 48, 120, 5),
+  shoulder: rod(HOUSING.shoulder.r, HOUSING.shoulder.r, HOUSING.shoulder.len, 5),
   shoulderCap: rod(34, 34, CAP, 1.5),
-  upper: rod(32, 27, KIN.A2),
-  elbow: rod(40, 40, 100, 4),
+  upper: rod(LINK_R.upper, 27, KIN.A2),
+  elbow: rod(HOUSING.elbow.r, HOUSING.elbow.r, HOUSING.elbow.len, 4),
   elbowCap: rod(28, 28, CAP, 1.5),
   forearm: rod(28, 24, KIN.D4 - ROLL_FROM),
   roll: rod(28, 28, ROLL_FROM - ROLL_TO),
-  rollBand: rod(29.5, 29.5, 7, 1),
-  wristHub: rod(24, 24, 68),
+  rollBand: rod(LINK_R.forearm, LINK_R.forearm, 7, 1),
+  wristHub: rod(HOUSING.wristHub.r, HOUSING.wristHub.r, HOUSING.wristHub.len),
   wristHubCap: rod(17, 17, CAP, 1.5),
-  toolLink: rod(17, 14, KIN.D6 - GRIPPER_LEN)
+  toolLink: rod(LINK_R.toolLink, 14, KIN.D6 - GRIPPER_LEN)
 }
 const BOX = new THREE.BoxGeometry(1, 1, 1)
 
@@ -217,7 +224,9 @@ export class ArmModel {
     m.palm.position.copy(palm)
     m.palm.quaternion.copy(q)
     // Opening grows with the pulse width (assumes more µs = more open)
-    const open = 10 + (60 * (Math.min(SERVO_MAX, Math.max(SERVO_MIN, servo)) - SERVO_MIN)) / (SERVO_MAX - SERVO_MIN)
+    const open =
+      10 +
+      ((FINGER_OPEN_MAX - 10) * (Math.min(SERVO_MAX, Math.max(SERVO_MIN, servo)) - SERVO_MIN)) / (SERVO_MAX - SERVO_MIN)
     for (const [name, s] of [
       ['fingerA', 1],
       ['fingerB', -1]

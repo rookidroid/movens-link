@@ -2,7 +2,8 @@
 // calibration, so the runner and its tests can use them too.
 
 import { forwardKinematics, inverseKinematics } from '@shared/kinematics'
-import type { Calib, Pose, Position, Status } from '@shared/types'
+import { pathCollision, poseCollisions, type Hit, type PathHit } from '@shared/collision'
+import type { Calib, Pose, Position, Status, Zone } from '@shared/types'
 
 const J = [1, 2, 3, 4, 5]
 const isCal = (calib: Calib, i: number) => Math.abs(calib['j' + i]?.spd ?? 0) > 1e-6
@@ -61,7 +62,16 @@ export function positionToolPoint(p: Position, calib: Calib, seed?: number[] | n
 }
 
 /** Problems that stop a position from being reached, empty if none */
-export function positionIssues(p: Position, calib: Calib, seed?: number[] | null): string[] {
+export function positionIssues(p: Position, calib: Calib, seed?: number[] | null, zones: Zone[] = []): string[] {
+  const out = reachIssues(p, calib, seed)
+  if (out.length || !zones.some((z) => z.enabled)) return out
+  const deg = positionDegrees(p, calib, seed)
+  const hit = deg && poseCollisions(deg, zones)[0]
+  if (hit) out.push(`${hit.part} inside zone "${zones.find((z) => z.id === hit.zoneId)?.name}"`)
+  return out
+}
+
+function reachIssues(p: Position, calib: Calib, seed?: number[] | null): string[] {
   const out: string[] = []
   if (p.kind === 'joints') {
     if (!p.joints || p.joints.v.length !== 5 || !p.joints.v.every(Number.isFinite)) return ['invalid joint values']
@@ -83,6 +93,59 @@ export function positionIssues(p: Position, calib: Calib, seed?: number[] | null
     if (r.status === 'limits') out.push('pose outside joint limits')
   }
   return out
+}
+
+/** Joint angles a /movejoints or /movepose request drives the arm to, from
+ *  `current`; null when they can't be told (uncalibrated, pose unreachable:
+ *  the robot then refuses the move itself) or the request is no move */
+export function moveTargetDegrees(path: string, body: any, calib: Calib, current: number[]): number[] | null {
+  if (!body || typeof body !== 'object' || !fullyCalibrated(calib)) return null
+  if (path === '/movejoints') {
+    return current.map((v, k) => {
+      const a = body['a' + (k + 1)],
+        s = body['j' + (k + 1)]
+      if (typeof a === 'number') return a
+      if (typeof s === 'number') return calib['j' + (k + 1)].home + s / calib['j' + (k + 1)].spd
+      return v
+    })
+  }
+  if (path === '/movepose') {
+    const { lo, hi } = limitsOf(calib)
+    const r = inverseKinematics(body, current, lo, hi)
+    return r.status === 'ok' ? r.deg : null
+  }
+  return null
+}
+
+/** Why a move request would take the arm into a keep-out zone, or null if it
+ *  stays clear (or can't be checked: the arm's joints aren't known) */
+export function zoneBlock(
+  path: string,
+  body: any,
+  calib: Calib,
+  current: number[] | null,
+  zones: Zone[]
+): string | null {
+  const hit = zoneBlockHit(path, body, calib, current, zones)
+  return hit ? zoneHitMessage(hit, zones, hit.t < 1) : null
+}
+
+/** Where a move request would first enter a keep-out zone, or null */
+export function zoneBlockHit(
+  path: string,
+  body: any,
+  calib: Calib,
+  current: number[] | null,
+  zones: Zone[]
+): PathHit | null {
+  if (!current || !zones.some((z) => z.enabled)) return null
+  const target = moveTargetDegrees(path, body, calib, current)
+  return target ? pathCollision(current, target, zones) : null
+}
+
+export function zoneHitMessage(hit: Hit, zones: Zone[], onTheWay = false): string {
+  const name = zones.find((z) => z.id === hit.zoneId)?.name || 'a keep-out zone'
+  return `Blocked: the ${hit.part} would enter "${name}"` + (onTheWay ? ' on the way' : '')
 }
 
 /** Snapshot of the arm from a /status reply */

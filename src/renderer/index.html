@@ -109,6 +109,31 @@
         </div>
       </div>
     </details>
+
+    <!-- Boxes no part of the arm may enter: every move through one is refused -->
+    <details class="card" data-panel="control.zones" id="zone-card" open>
+      <summary class="card-head"><span class="idx">05</span><h2>Keep-out zones</h2><span class="spacer"></span>
+        <button type="button" class="btn sm primary" id="zone-add" title="Add a box the arm must stay out of">&#43; Add zone</button>
+      </summary>
+      <div class="card-body">
+        <div class="notice" id="zone-warn" hidden></div>
+        <div class="zlist" id="zlist"></div>
+        <div class="zedit" id="zone-edit" hidden>
+          <div class="sub"><span class="lbl">Drag</span><div id="seg-zonetool"></div><span class="spacer"></span>
+            <span class="muted">mm, robot base frame</span></div>
+          <div class="zform">
+            <label class="field"><span class="ax-x">X</span><span class="inp"><input type="number" step="1" data-zc="0"/><i>mm</i></span></label>
+            <label class="field"><span class="ax-y">Y</span><span class="inp"><input type="number" step="1" data-zc="1"/><i>mm</i></span></label>
+            <label class="field"><span class="ax-z">Z</span><span class="inp"><input type="number" step="1" data-zc="2"/><i>mm</i></span></label>
+            <label class="field"><span>Length X</span><span class="inp"><input type="number" step="1" min="5" data-zs="0"/><i>mm</i></span></label>
+            <label class="field"><span>Width Y</span><span class="inp"><input type="number" step="1" min="5" data-zs="1"/><i>mm</i></span></label>
+            <label class="field"><span>Height Z</span><span class="inp"><input type="number" step="1" min="5" data-zs="2"/><i>mm</i></span></label>
+          </div>
+        </div>
+        <p class="hint zhint">Moves that would take any part of the arm into an enabled zone are refused. X, Y, Z is the
+          box&rsquo;s centre. Click a zone in the 3D view to drag it.</p>
+      </div>
+    </details>
   </div>
 
   <!-- The library: saved positions, and one sequence at a time (pick it, play it, edit its steps) -->

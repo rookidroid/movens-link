@@ -3,7 +3,7 @@
 
 import { promises as fs } from 'node:fs'
 import { join } from 'node:path'
-import { DEFAULT_HOST, emptyLibrary, type Library, type Settings } from '../shared/types'
+import { DEFAULT_HOST, emptyLibrary, isZone, type Library, type Settings } from '../shared/types'
 
 export class JsonStore {
   constructor(private dir: string) {}
@@ -33,7 +33,8 @@ export class JsonStore {
     return {
       version: 1,
       positions: Array.isArray(lib.positions) ? lib.positions : [],
-      sequences: Array.isArray(lib.sequences) ? lib.sequences : []
+      sequences: Array.isArray(lib.sequences) ? lib.sequences : [],
+      zones: Array.isArray(lib.zones) ? lib.zones.filter(isZone) : []
     }
   }
 
